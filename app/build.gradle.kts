@@ -11,8 +11,8 @@ android {
         applicationId = "com.viddrop.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -76,8 +76,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.12.0")
 
-    // Image loading for video thumbnails
+    // Image loading for video thumbnails & artwork
     implementation("io.coil-kt:coil-compose:2.6.0")
+
+    // Built-in Video & Audio Player + Background MediaSessionService
+    val media3Version = "1.4.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
 
     // Native yt-dlp + FFmpeg engine for real video & audio downloading
     val youtubedlVersion = "0.18.1"

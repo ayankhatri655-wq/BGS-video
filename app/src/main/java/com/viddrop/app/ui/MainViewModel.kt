@@ -1,27 +1,23 @@
 package com.viddrop.app.ui
 
 import android.app.Application
-import android.content.Intent
-import android.net.Uri
-import android.provider.MediaStore
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.viddrop.app.VidDropApp
-import com.viddrop.app.data.MediaDownloader
 import com.viddrop.app.model.AudioBitrate
-import com.viddrop.app.model.DownloadStatus
 import com.viddrop.app.model.DownloadTask
 import com.viddrop.app.model.FetchedVideoInfo
 import com.viddrop.app.model.MediaType
 import com.viddrop.app.model.VideoQuality
+import com.viddrop.app.ui.theme.ThemeMode
 import com.yausername.youtubedl_android.YoutubeDL
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -33,19 +29,53 @@ data class MainUiState(
     val selectedVideoQuality: VideoQuality = VideoQuality.Q720,
     val selectedAudioBitrate: AudioBitrate = AudioBitrate.B192,
     val tasks: List<DownloadTask> = emptyList(),
-    val isUpdatingEngine: Boolean = false
+    val isUpdatingEngine: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val nowPlayingTask: DownloadTask? = null,
+    val isPlayerOpen: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val downloader = MediaDownloader(application)
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val app = application as VidDropApp
+    private val repository = app.downloadRepository
+    private val prefs = app.getSharedPreferences("bgsvideo_prefs", Context.MODE_PRIVATE)
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val _uiState = MutableStateFlow(
+        MainUiState(themeMode = loadSavedTheme())
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>()
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.tasks.collectLatest { taskList ->
+                _uiState.update { it.copy(tasks = taskList) }
+            }
+        }
+        viewModelScope.launch {
+            repository.events.collectLatest { eventMsg ->
+                _messages.emit(eventMsg)
+            }
+        }
+    }
+
+    fun cycleThemeMode() {
+        val next = when (_uiState.value.themeMode) {
+            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.DARK -> ThemeMode.SYSTEM
+        }
+        setThemeMode(next)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _uiState.update { it.copy(themeMode = mode) }
+        emitMessage("Theme: ${mode.label}")
+    }
 
     fun onUrlChange(newUrl: String) {
         _uiState.update { it.copy(urlInput = newUrl) }
@@ -79,7 +109,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitMessage("Paste a video link first")
             return
         }
-        val app = getApplication<VidDropApp>()
         if (!app.isEngineReady) {
             emitMessage(app.initError ?: "Download engine is not ready")
             return
@@ -88,7 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isFetchingInfo = true, fetchedInfo = null) }
             try {
-                val info = downloader.fetchInfo(rawUrl)
+                val info = repository.fetchInfo(rawUrl)
                 _uiState.update { state ->
                     val bestDefault = chooseDefaultQuality(info.availableHeights, state.selectedVideoQuality)
                     state.copy(
@@ -113,118 +142,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val qualityLabel = when (state.selectedMediaType) {
-            MediaType.VIDEO -> state.selectedVideoQuality.label
-            MediaType.AUDIO -> state.selectedAudioBitrate.label
-        }
-
-        val task = DownloadTask(
+        repository.enqueueDownload(
             url = url,
             title = info?.title ?: url,
             thumbnailUrl = info?.thumbnailUrl,
             mediaType = state.selectedMediaType,
-            qualityLabel = qualityLabel,
-            status = DownloadStatus.DOWNLOADING,
-            statusLine = "Starting download..."
+            videoQuality = state.selectedVideoQuality,
+            audioBitrate = state.selectedAudioBitrate
         )
-
-        _uiState.update { it.copy(tasks = listOf(task) + it.tasks) }
-        emitMessage("Added to download queue")
-
-        val job = viewModelScope.launch {
-            try {
-                val result = downloader.download(
-                    processId = task.id,
-                    url = task.url,
-                    title = task.title,
-                    mediaType = task.mediaType,
-                    videoQuality = state.selectedVideoQuality,
-                    audioBitrate = state.selectedAudioBitrate
-                ) { progress, eta, line ->
-                    updateTask(task.id) { current ->
-                        current.copy(
-                            progress = progress,
-                            etaSeconds = eta,
-                            statusLine = line.ifBlank { "Downloading..." }
-                        )
-                    }
-                }
-
-                updateTask(task.id) { current ->
-                    current.copy(
-                        progress = 100f,
-                        status = DownloadStatus.COMPLETED,
-                        statusLine = "Saved to Downloads/VidDrop",
-                        outputUri = result.uri,
-                        outputFileName = result.fileName,
-                        fileSizeBytes = result.fileSizeBytes
-                    )
-                }
-                emitMessage("Downloaded: ${result.fileName}")
-            } catch (_: CancellationException) {
-                updateTask(task.id) { current ->
-                    current.copy(
-                        status = DownloadStatus.CANCELLED,
-                        statusLine = "Cancelled"
-                    )
-                }
-            } catch (e: Exception) {
-                updateTask(task.id) { current ->
-                    if (current.status == DownloadStatus.CANCELLED) {
-                        current
-                    } else {
-                        current.copy(
-                            status = DownloadStatus.FAILED,
-                            statusLine = "Failed",
-                            errorMessage = e.message ?: "Download error"
-                        )
-                    }
-                }
-            } finally {
-                activeJobs.remove(task.id)
-            }
-        }
-        activeJobs[task.id] = job
+        emitMessage("Downloading in background...")
     }
 
     fun cancelTask(taskId: String) {
-        downloader.cancel(taskId)
-        activeJobs[taskId]?.cancel()
-        activeJobs.remove(taskId)
-        updateTask(taskId) {
-            it.copy(status = DownloadStatus.CANCELLED, statusLine = "Cancelled")
-        }
+        repository.cancelTask(taskId)
     }
 
     fun removeTask(task: DownloadTask, deleteFile: Boolean = false) {
-        if (deleteFile && task.outputUri != null) {
-            runCatching {
-                val app = getApplication<Application>()
-                if (task.outputUri.scheme == "content") {
-                    app.contentResolver.delete(task.outputUri, null, null)
-                } else {
-                    task.outputUri.path?.let { java.io.File(it).delete() }
-                }
-            }
+        if (_uiState.value.nowPlayingTask?.id == task.id) {
+            _uiState.update { it.copy(nowPlayingTask = null, isPlayerOpen = false) }
         }
-        _uiState.update { state ->
-            state.copy(tasks = state.tasks.filterNot { it.id == task.id })
+        repository.removeTask(task, deleteFile)
+    }
+
+    fun playInBuiltInPlayer(task: DownloadTask) {
+        if (task.outputUri == null) {
+            emitMessage("Media file unavailable")
+            return
+        }
+        _uiState.update { it.copy(nowPlayingTask = task, isPlayerOpen = true) }
+    }
+
+    fun openPlayerSheet() {
+        if (_uiState.value.nowPlayingTask != null) {
+            _uiState.update { it.copy(isPlayerOpen = true) }
         }
     }
 
-    fun openTask(task: DownloadTask) {
-        val uri = task.outputUri ?: return
-        val mimeType = if (task.mediaType == MediaType.VIDEO) "video/mp4" else "audio/mpeg"
-        val app = getApplication<Application>()
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching {
-            app.startActivity(intent)
-        }.onFailure {
-            emitMessage("No app found to open this file")
-        }
+    fun minimizePlayer() {
+        _uiState.update { it.copy(isPlayerOpen = false) }
+    }
+
+    fun stopAndClosePlayer() {
+        _uiState.update { it.copy(nowPlayingTask = null, isPlayerOpen = false) }
     }
 
     fun updateYtDlpEngine() {
@@ -232,7 +191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isUpdatingEngine = true) }
             try {
-                val status = downloader.updateEngine()
+                val status = repository.updateEngine()
                 val msg = when (status) {
                     YoutubeDL.UpdateStatus.DONE -> "yt-dlp engine updated!"
                     YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is already up to date"
@@ -247,12 +206,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun updateTask(taskId: String, transform: (DownloadTask) -> DownloadTask) {
-        _uiState.update { state ->
-            state.copy(
-                tasks = state.tasks.map { if (it.id == taskId) transform(it) else it }
-            )
-        }
+    private fun loadSavedTheme(): ThemeMode {
+        val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
     }
 
     private fun chooseDefaultQuality(available: Set<Int>, current: VideoQuality): VideoQuality {
@@ -272,8 +228,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun emitMessage(message: String) {
-        viewModelScope.launch {
-            _messages.emit(message)
-        }
+        _messages.tryEmit(message)
+    }
+
+    companion object {
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }

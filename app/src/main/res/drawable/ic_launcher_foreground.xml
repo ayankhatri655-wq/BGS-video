@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer rounded play badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.18"
+        android:pathData="M54,22C36.33,22 22,36.33 22,54s14.33,32 32,32 32,-14.33 32,-32S71.67,22 54,22z" />
+    <!-- Bold download + play arrow emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M49,33h10v20h8l-13,15l-13,-15h8z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,72h36v5H36z" />
+</vector>

@@ -2,11 +2,17 @@ package com.viddrop.app
 
 import android.app.Application
 import android.util.Log
+import com.viddrop.app.data.DownloadRepository
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 
 class VidDropApp : Application() {
+
+    val downloadRepository: DownloadRepository by lazy {
+        DownloadRepository(applicationContext)
+    }
+
     var isEngineReady: Boolean = false
         private set
 
