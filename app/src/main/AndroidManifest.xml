@@ -12,6 +12,8 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+        <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:name=".VidDropApp"
         android:allowBackup="true"
@@ -63,6 +65,9 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+            <activity
+            android:name="com.bgs.updater.UpdateSettingsActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -64,6 +64,8 @@ import com.viddrop.app.ui.screens.playTaskWithController
 import com.viddrop.app.ui.screens.rememberPlaybackController
 import com.viddrop.app.ui.theme.ThemeMode
 import com.viddrop.app.ui.theme.VidDropTheme
+import com.bgs.updater.AppUpdateManager
+import com.bgs.updater.UpdateConfig
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
@@ -79,6 +81,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
+        AppUpdateManager.checkOnFreshLaunch(
+            this,
+            this,
+            UpdateConfig("ayankhatri655-wq", "BGS-video", "BGS Video")
+        )
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
