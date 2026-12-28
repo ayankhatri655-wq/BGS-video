@@ -21,11 +21,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class DownloadRepository(private val appContext: Context) {
 
     private val downloader = MediaDownloader(appContext)
+    private val updateMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val activeJobs = mutableMapOf<String, Job>()
 
@@ -37,7 +40,11 @@ class DownloadRepository(private val appContext: Context) {
 
     suspend fun fetchInfo(url: String) = downloader.fetchInfo(url)
 
-    suspend fun updateEngine() = downloader.updateEngine()
+    suspend fun updateEngine() = updateMutex.withLock {
+        downloader.updateEngine()
+    }
+
+    fun isOutdatedEngineError(message: String?): Boolean = downloader.isOutdatedEngineError(message)
 
     fun enqueueDownload(
         url: String,
@@ -66,8 +73,8 @@ class DownloadRepository(private val appContext: Context) {
         ensureForegroundServiceRunning()
 
         val job = scope.launch {
-            try {
-                val result = downloader.download(
+            suspend fun runDownload(): DownloadResult {
+                return downloader.download(
                     processId = task.id,
                     url = task.url,
                     title = task.title,
@@ -81,6 +88,25 @@ class DownloadRepository(private val appContext: Context) {
                             etaSeconds = eta,
                             statusLine = line.ifBlank { "Downloading..." }
                         )
+                    }
+                }
+            }
+
+            try {
+                val result = try {
+                    runDownload()
+                } catch (e: Exception) {
+                    if (e !is CancellationException && isOutdatedEngineError(e.message)) {
+                        updateTask(task.id) { current ->
+                            current.copy(statusLine = "Updating download engine...")
+                        }
+                        updateEngine()
+                        updateTask(task.id) { current ->
+                            current.copy(statusLine = "Retrying download...")
+                        }
+                        runDownload()
+                    } else {
+                        throw e
                     }
                 }
 

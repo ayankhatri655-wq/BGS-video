@@ -103,7 +103,22 @@ class MediaDownloader(private val context: Context) {
     }
 
     suspend fun updateEngine(): YoutubeDL.UpdateStatus? = withContext(Dispatchers.IO) {
-        YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+        try {
+            YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.NIGHTLY)
+        } catch (_: Exception) {
+            YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+        }
+    }
+
+    fun isOutdatedEngineError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("90 days") ||
+            lower.contains("older than") ||
+            lower.contains("outdated") ||
+            lower.contains("unable to extract") ||
+            lower.contains("nsig extraction failed") ||
+            lower.contains("http error 403")
     }
 
     private fun exportToDownloads(sourceFile: File, mediaType: MediaType): DownloadResult {

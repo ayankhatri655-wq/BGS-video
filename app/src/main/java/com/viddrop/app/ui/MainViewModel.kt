@@ -60,6 +60,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.emit(eventMsg)
             }
         }
+        autoUpdateEngineIfNeeded()
+    }
+
+    private fun autoUpdateEngineIfNeeded() {
+        if (!app.isEngineReady) return
+        val lastUpdate = prefs.getLong(KEY_LAST_YTDLP_UPDATE_MS, 0L)
+        val now = System.currentTimeMillis()
+        if (now - lastUpdate < AUTO_UPDATE_INTERVAL_MS) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUpdatingEngine = true) }
+            try {
+                val status = repository.updateEngine()
+                prefs.edit().putLong(KEY_LAST_YTDLP_UPDATE_MS, System.currentTimeMillis()).apply()
+                if (status == YoutubeDL.UpdateStatus.DONE) {
+                    emitMessage("Download engine auto-updated to latest version")
+                }
+            } catch (_: Exception) {
+                // Silent on background startup check; user can still retry manually or on download error
+            } finally {
+                _uiState.update { it.copy(isUpdatingEngine = false) }
+            }
+        }
     }
 
     fun cycleThemeMode() {
@@ -127,6 +150,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: Exception) {
+                if (repository.isOutdatedEngineError(e.message)) {
+                    emitMessage("Engine outdated — updating yt-dlp and retrying...")
+                    _uiState.update { it.copy(isUpdatingEngine = true) }
+                    try {
+                        repository.updateEngine()
+                        prefs.edit().putLong(KEY_LAST_YTDLP_UPDATE_MS, System.currentTimeMillis()).apply()
+                        val info = repository.fetchInfo(rawUrl)
+                        _uiState.update { state ->
+                            val bestDefault = chooseDefaultQuality(info.availableHeights, state.selectedVideoQuality)
+                            state.copy(
+                                isFetchingInfo = false,
+                                isUpdatingEngine = false,
+                                fetchedInfo = info,
+                                selectedVideoQuality = bestDefault
+                            )
+                        }
+                        return@launch
+                    } catch (retryError: Exception) {
+                        _uiState.update { it.copy(isFetchingInfo = false, isUpdatingEngine = false) }
+                        emitMessage("Could not fetch video: ${retryError.message ?: "Unknown error"}")
+                        return@launch
+                    }
+                }
                 _uiState.update { it.copy(isFetchingInfo = false) }
                 emitMessage("Could not fetch video: ${e.message ?: "Unknown error"}")
             }
@@ -192,8 +238,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isUpdatingEngine = true) }
             try {
                 val status = repository.updateEngine()
+                prefs.edit().putLong(KEY_LAST_YTDLP_UPDATE_MS, System.currentTimeMillis()).apply()
                 val msg = when (status) {
-                    YoutubeDL.UpdateStatus.DONE -> "yt-dlp engine updated!"
+                    YoutubeDL.UpdateStatus.DONE -> "yt-dlp engine updated to latest!"
                     YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is already up to date"
                     null -> "Update check finished"
                 }
@@ -233,5 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_LAST_YTDLP_UPDATE_MS = "last_ytdlp_update_ms"
+        private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 }
